@@ -332,7 +332,8 @@ private:
 
   TFT_eSprite weatherCharacter{&tft};
   unsigned long weatherFrameAt = 0;
-  uint8_t weatherFrame = 0;
+  uint16_t weatherFrame = 0;
+  unsigned long playbackFrameAt = 0;
   DeskWeather weather{};
   QueueHandle_t weatherQueue = nullptr;
   bool weatherBusy = false;
@@ -443,16 +444,7 @@ private:
       tft.drawFastHLine(x - 7, y, 16, color);
       break;
     case SettingsIcon:
-      tft.drawCircle(x, y, 6, color);
-      tft.drawCircle(x, y, 2, color);
-      tft.drawFastHLine(x - 9, y, 3, color);
-      tft.drawFastHLine(x + 7, y, 3, color);
-      tft.drawFastVLine(x, y - 9, 3, color);
-      tft.drawFastVLine(x, y + 7, 3, color);
-      tft.drawPixel(x - 6, y - 6, color);
-      tft.drawPixel(x + 6, y + 6, color);
-      tft.drawPixel(x - 6, y + 6, color);
-      tft.drawPixel(x + 6, y - 6, color);
+      drawGear(x, y, color, surface);
       break;
     case ExpandIcon:
       tft.drawLine(x - 7, y + 2, x, y - 5, color);
@@ -474,6 +466,17 @@ private:
       tft.fillRect(x + 6, y - 7, 2, 15, color);
       break;
     }
+  }
+
+  void drawGear(int x, int y, uint16_t color, uint16_t surface)
+  {
+    tft.fillCircle(x, y, 8, color);
+    tft.fillRect(x - 2, y - 11, 5, 23, color);
+    tft.fillRect(x - 11, y - 2, 23, 5, color);
+    for (int dx = -7; dx <= 7; dx += 14)
+      for (int dy = -7; dy <= 7; dy += 14)
+        tft.fillCircle(x + dx, y + dy, 2, color);
+    tft.fillCircle(x, y, 4, surface);
   }
 
   void applyTheme()
@@ -671,8 +674,12 @@ private:
   void animate()
   {
     const unsigned long now = millis();
-    if (page == Home && weather.valid && now - weatherFrameAt >= 150)
-      drawWeatherCharacter();
+    if (page == Home) {
+      if (weather.valid && now - weatherFrameAt >= 120)
+        drawWeatherCharacter();
+      if (miniVisible() && !transportErrorAt && now - playbackFrameAt >= 110)
+        drawPlaybackPulse(now);
+    }
     if ((page == Player || (page == Home && miniVisible())) && now - titleFrameAt >= 40) {
       titleFrameAt = now;
       drawTitle(false);
@@ -683,6 +690,17 @@ private:
         tft.fillRect(173, 202, 138, 10, ink);
       else if (page == Home && miniVisible())
         tft.fillRect(18, 208, 123, 10, panel);
+    }
+  }
+
+  void drawPlaybackPulse(unsigned long now)
+  {
+    playbackFrameAt = now;
+    tft.fillRect(64, 204, 47, 16, panel);
+    for (int bar = 0; bar < 6; ++bar) {
+      const int phase = (now / 110 + bar * 3) % 12;
+      const int height = 3 + min(phase, 12 - phase) * 2;
+      tft.fillRoundRect(65 + bar * 7, 219 - height, 4, height, 2, bar % 2 ? peach : lilac);
     }
   }
 
@@ -807,19 +825,29 @@ private:
       (weather.code >= 85 && weather.code <= 86);
     const bool sun = weather.code <= 1 && weather.daylight;
     const bool moon = weather.code <= 1 && !weather.daylight;
+    const bool fog = weather.code == 45 || weather.code == 48;
+    const bool storm = weather.code >= 95;
+    const int driftPhase = weatherFrame % 24;
+    const int drift = min(driftPhase, 24 - driftPhase) / 3 - 2;
+    const int center = !sun && !moon ? 35 + drift : 35;
     uint16_t face = sun ? 0xFE6F : moon ? lilac : paper;
     if (wet) {
-      for (int i = 0; i < 4; ++i) {
-        int x = 15 + i * 13;
-        int y = 42 + (weatherFrame * 3 + i * 5) % 16;
-        if (snow)
-          weatherCharacter.fillCircle(x, y, 1, lilac);
-        else
-          weatherCharacter.drawLine(x, y, x - 3, y + 5, lilac);
+      for (int i = 0; i < 6; ++i) {
+        const int fall = (weatherFrame * (snow ? 1 : 4) + i * 5) % 24;
+        const int sway = (weatherFrame + i * 4) % 10;
+        const int x = 10 + i * 10 + (snow ? min(sway, 10 - sway) : -fall / 5);
+        const int y = 37 + fall;
+        if (snow) {
+          weatherCharacter.drawFastHLine(x - 1, y, 3, lilac);
+          weatherCharacter.drawFastVLine(x, y - 1, 3, lilac);
+        } else {
+          weatherCharacter.drawLine(x, y, x - 3, y + 4, i % 2 ? lilac : muted);
+        }
       }
       if (!snow) {
-        const int ripple = 2 + weatherFrame % 4;
-        weatherCharacter.drawEllipse(34, 61, ripple + 3, 2, lilac);
+        const int ripple = 3 + weatherFrame % 6;
+        weatherCharacter.drawEllipse(21, 62, ripple, 2, muted);
+        weatherCharacter.drawEllipse(47, 61, 11 - ripple, 2, lilac);
       }
     }
     if (sun) {
@@ -829,6 +857,11 @@ private:
       weatherCharacter.drawFastHLine(7 + ray, 29, 6, peach);
       weatherCharacter.drawFastHLine(57 - ray, 29, 6, peach);
       weatherCharacter.fillCircle(35, 29, 16, face);
+      const int bird = 3 + (weatherFrame / 2) % 17;
+      weatherCharacter.drawLine(bird, 13, bird + 3, 16, muted);
+      weatherCharacter.drawLine(bird + 3, 16, bird + 6, 13, muted);
+      weatherCharacter.drawLine(bird + 9, 8, bird + 11, 10, peach);
+      weatherCharacter.drawLine(bird + 11, 10, bird + 13, 8, peach);
     } else if (moon) {
       weatherCharacter.fillCircle(35, 29, 17, face);
       weatherCharacter.fillCircle(44, 22, 13, ink);
@@ -836,18 +869,31 @@ private:
       weatherCharacter.drawFastHLine(54, 12, star < 4 ? 5 : 2, peach);
       weatherCharacter.drawFastVLine(56, 10, star < 4 ? 5 : 2, peach);
       weatherCharacter.drawPixel(13, 16 + star / 3, lilac);
+      weatherCharacter.fillCircle(16, 48, star < 4 ? 1 : 2, muted);
+      weatherCharacter.drawPixel(53, 46 - star / 2, paper);
     } else {
-      weatherCharacter.fillCircle(23, 29, 10, face);
-      weatherCharacter.fillCircle(36, 24, 14, face);
-      weatherCharacter.fillCircle(48, 31, 9, face);
-      weatherCharacter.fillRoundRect(16, 28, 39, 13, 5, face);
+      weatherCharacter.fillRoundRect(4 - drift, 14, 18, 4, 2, muted);
+      weatherCharacter.fillRoundRect(48 - drift, 11, 17, 4, 2, muted);
+      weatherCharacter.fillCircle(center - 12, 29, 10, face);
+      weatherCharacter.fillCircle(center + 1, 24, 14, face);
+      weatherCharacter.fillCircle(center + 13, 31, 9, face);
+      weatherCharacter.fillRoundRect(center - 19, 28, 39, 13, 5, face);
+    }
+    if (fog) {
+      for (int i = 0; i < 3; ++i)
+        weatherCharacter.fillRoundRect(9 + i * 5 + (i % 2 ? -drift : drift),
+          47 + i * 5, 31 - i * 4, 2, 1, muted);
+    }
+    if (storm && weatherFrame % 32 < 5) {
+      weatherCharacter.fillTriangle(44, 40, 52, 40, 45, 50, peach);
+      weatherCharacter.fillTriangle(42, 49, 50, 49, 40, 59, peach);
     }
     const int eye = weatherFrame % 17 == 0 ? 1 : 3;
-    weatherCharacter.drawFastVLine(28, 29, eye, ink);
-    weatherCharacter.drawFastVLine(38, 29, eye, ink);
-    weatherCharacter.drawFastHLine(32, 34, 3, ink);
-    weatherCharacter.fillCircle(24, 34, 2, 0xF4B6);
-    weatherCharacter.fillCircle(42, 34, 2, 0xF4B6);
+    weatherCharacter.drawFastVLine(center - 7, 29, eye, ink);
+    weatherCharacter.drawFastVLine(center + 3, 29, eye, ink);
+    weatherCharacter.drawFastHLine(center - 3, 34, 3, ink);
+    weatherCharacter.fillCircle(center - 11, 34, 2, 0xF4B6);
+    weatherCharacter.fillCircle(center + 7, 34, 2, 0xF4B6);
     weatherCharacter.pushSprite(screenWidth - 77, miniVisible() ? 55 : 68);
   }
 
