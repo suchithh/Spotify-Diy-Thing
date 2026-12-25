@@ -17,6 +17,8 @@ struct DeskWeather {
 
 static char weatherLocation[48];
 static char weatherUnits[4] = "F";
+static char weatherPlace[38];
+static char weatherPostal[12];
 
 static bool weatherCoordinates(double &latitude, double &longitude)
 {
@@ -26,11 +28,11 @@ static bool weatherCoordinates(double &latitude, double &longitude)
 }
 
 // Provision an individual board via its USB serial port without a custom build.
-enum class SerialSetting { None, Location, Game };
+enum class SerialSetting { None, Location, Label };
 
-static SerialSetting readSerialSetting(bool &enableGame)
+static SerialSetting readSerialSetting()
 {
-  static char line[64];
+  static char line[96];
   static size_t length = 0;
   static bool overflow = false;
   while (Serial.available()) {
@@ -50,9 +52,25 @@ static SerialSetting readSerialSetting(bool &enableGame)
       overflow = false;
       continue;
     }
-    if (strcmp(line, "GAME ON") == 0 || strcmp(line, "GAME OFF") == 0) {
-      enableGame = strcmp(line, "GAME ON") == 0;
-      return SerialSetting::Game;
+    if (strncmp(line, "PLACE ", 6) == 0) {
+      char *postal = strchr(line + 6, '|');
+      if (!postal || postal == line + 6)
+        continue;
+      *postal++ = '\0';
+      if (strlen(line + 6) >= sizeof(weatherPlace) || strlen(postal) >= sizeof(weatherPostal))
+        continue;
+      Preferences dashboard;
+      if (!dashboard.begin("dashboard", false))
+        return SerialSetting::None;
+      const bool saved = dashboard.putString("place", line + 6) > 0 &&
+        dashboard.putString("postal", postal) > 0;
+      dashboard.end();
+      if (!saved)
+        return SerialSetting::None;
+      strlcpy(weatherPlace, line + 6, sizeof(weatherPlace));
+      strlcpy(weatherPostal, postal, sizeof(weatherPostal));
+      Serial.println("Weather label saved");
+      return SerialSetting::Label;
     }
     double latitude, longitude;
     char unit, extra;
@@ -86,7 +104,7 @@ static void fetchDeskWeather(void *queue)
   if (weatherCoordinates(latitude, longitude)) {
     WiFiClientSecure weatherClient;
     weatherClient.setCACert(spotifyTlsRoots);
-    weatherClient.setHandshakeTimeout(6);
+    weatherClient.setHandshakeTimeout(14);
     HTTPClient http;
     char url[320];
     snprintf(url, sizeof(url),
@@ -94,12 +112,17 @@ static void fetchDeskWeather(void *queue)
       "&current=temperature_2m,apparent_temperature,weather_code,is_day"
       "&hourly=temperature_2m,precipitation_probability&timezone=auto&forecast_days=2",
       latitude, longitude);
-    http.setConnectTimeout(4000);
-    http.setTimeout(5000);
+    http.setConnectTimeout(9000);
+    http.setTimeout(8500);
     http.useHTTP10(true);
-    if (http.begin(weatherClient, url) && http.GET() == HTTP_CODE_OK) {
+    const int status = http.begin(weatherClient, url) ? http.GET() : -1;
+    Serial.printf("Weather HTTP status: %d\n", status);
+    if (status == HTTP_CODE_OK) {
       DynamicJsonDocument data(8192);
-      if (!deserializeJson(data, http.getStream())) {
+      const DeserializationError parsed = deserializeJson(data, http.getStream());
+      if (parsed)
+        Serial.printf("Weather JSON: %s\n", parsed.c_str());
+      if (!parsed) {
         const char *now = data["current"]["time"] | "";
         result.valid = strlen(now) >= 13 && data["current"]["temperature_2m"].is<float>() &&
                        data["current"]["weather_code"].is<int>();

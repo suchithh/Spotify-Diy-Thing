@@ -2,23 +2,9 @@
 
 ## CYD dashboard
 
-The dock opens Music, Weather, and Settings. Auto switch selects an active game first, playing music second, and the forecast when idle. A manual page selection stays in place for 25 seconds. Settings lets you turn auto switch off, choose a background, and change temperature units.
+The menu in the top-right opens Music, Weather, and Settings. Auto switch shows Music while a track is playing and Weather when idle. A manual page selection stays in place for 25 seconds. Tap the Music screen to reveal play/pause. Long track titles scroll. Settings lets you turn auto switch off, choose a background, and change temperature units.
 
-Set your forecast coordinates in the Wi-Fi setup portal. Weather shows the current and feels-like temperatures, then the average temperature and peak hourly precipitation chance for the next local period. Morning runs from 06:00 to noon, afternoon from noon to 18:00, and night from 18:00 to 06:00. Forecast data is provided by [Open-Meteo](https://open-meteo.com/).
-
-Game is optional. Enable **Game monitor** in Settings to show its dock icon and accept local telemetry. In [Game Monitor for Windows](https://github.com/suchithh/game-monitor/tree/desk-display), use **Desk display** and enter the display's private IPv4 address. Acer hardware is only required for the separate PredatorSense controls. CPU load uses Windows counters, and GPU readings depend on the sender.
-
-Any companion can instead send a UTF-8 JSON datagram to UDP port **42128** on the display's LAN address every 2–3 seconds while a game runs. Keep packets below 384 bytes. Percentages are integers from 0 to 100, GPU temperature is in Celsius, and missing metrics can be omitted or set to `-1`. Stop sending when the game exits. The display clears the reading after ten seconds.
-
-```json
-{"type":"game-monitor/1","name":"Example game","cpu":42,"gpu":86,"temperature":71}
-```
-
-Something similar to the [Spotify Car Thing](https://carthing.spotify.com/), built with a cheap ESP32 Screen. Connects to your Spotify account and displays your currently playing song with its album art
-
-![image](https://user-images.githubusercontent.com/1562562/221344692-7dd359d3-2e64-4a09-850b-b619477c5043.png)
-
-This project is a Work in Progress!
+Set forecast coordinates, a city label, and a postal code in the Wi-Fi setup portal. Weather shows the current and feels-like temperatures, then the average temperature and peak hourly precipitation chance for the next local period. Morning runs from 06:00 to noon, afternoon from noon to 18:00, and night from 18:00 to 06:00. Forecast data is provided by [Open-Meteo](https://open-meteo.com/).
 
 ## Help Support what I do!
 

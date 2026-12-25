@@ -1,7 +1,6 @@
 #include "spotifyDisplay.h"
 
 #include "touchScreen.h"
-#include "dashboardGame.h"
 
 #include <TFT_eSPI.h>
 // A library for checking if the reset button has been pressed twice
@@ -99,15 +98,17 @@ public:
   {
     weatherQueue = xQueueCreate(1, sizeof(DeskWeather));
     Preferences displayPrefs;
-    if (displayPrefs.begin("dashboard", true)) {
+    if (displayPrefs.begin("dashboard", false)) {
       themeIndex = displayPrefs.getUChar("theme", 0) % 3;
       autoPage = displayPrefs.getBool("autoPage", true);
-      gameEnabled = displayPrefs.getBool("game", false);
+      displayPrefs.getString("place", weatherPlace, sizeof(weatherPlace));
+      displayPrefs.getString("postal", weatherPostal, sizeof(weatherPostal));
+      if (displayPrefs.isKey("game"))
+        displayPrefs.remove("game");
       displayPrefs.end();
     }
     applyTheme();
-    if (gameEnabled)
-      gameUdp.begin(42128);
+    readyAt = millis();
     drawPage();
   }
 
@@ -117,6 +118,7 @@ public:
     albumDisplayed = false;
     progressMs = durationMs = 0;
     playbackStatus = status;
+    playbackObserved = true;
     if (status == 204)
       musicPlaying = false;
     if (page == 0)
@@ -125,7 +127,12 @@ public:
 
   void updatePlaybackState(bool playing) override
   {
-    musicPlaying = playing;
+    playbackObserved = true;
+    if (musicPlaying != playing) {
+      musicPlaying = playing;
+      if (page == 0 && controlsVisible && !menuOpen)
+        drawPlayerControl();
+    }
   }
 
   void displayTrackProgress(long progress, long duration)
@@ -141,32 +148,34 @@ public:
   void printCurrentlyPlayingToScreen(CurrentlyPlaying current)
   {
     trackTitle = current.trackName ? current.trackName : "Unknown track";
+    titleSince = millis();
+    titleOffset = -1;
     trackArtist = current.artists[0].artistName ? current.artists[0].artistName : "";
     trackAlbum = current.albumName ? current.albumName : "";
     if (page == 0)
       drawTrack();
   }
 
+  bool allowsPlaybackRequests() override
+  {
+    return !weatherBusy;
+  }
+
   void checkForInput()
   {
     if (!weatherBusy) {
-      bool enableGame = false;
-      const SerialSetting setting = readSerialSetting(enableGame);
+      const SerialSetting setting = readSerialSetting();
       if (setting == SerialSetting::Location) {
         weather = {};
         weatherStale = false;
         weatherDue = 0;
-      } else if (setting == SerialSetting::Game && enableGame != gameEnabled) {
-        changeSetting(3);
-        Serial.println(gameEnabled ? "Game monitor enabled" : "Game monitor disabled");
+      } else if (setting == SerialSetting::Label && page == 1) {
+        drawPage();
       }
     }
-    updateWeather();
-    if (gameEnabled)
-      updateGame();
     updateAutoPage();
-    if (page == 1 && weather.valid && millis() - weatherFrameAt >= 230)
-      drawWeatherCharacter();
+    updateWeather();
+    animate();
     if (!ts.touched()) {
       touchHeld = false;
       return;
@@ -175,26 +184,36 @@ public:
       return;
     touchHeld = true;
     const CYD28_TS_Point point = ts.getPointScaled();
-    const int dockTop = screenHeight - 44;
-    if (point.y >= dockTop && point.x >= 0 && point.x < screenWidth) {
-      const int count = gameEnabled ? 4 : 3;
-      int next = point.x * count / screenWidth;
-      if (!gameEnabled && next == 2)
-        next = 3;
-      manualPageAt = millis();
-      manualPage = true;
-      if (next != page) {
-        page = next;
-        drawPage();
+    if (point.x >= screenWidth - 55 && point.y < 44) {
+      menuOpen = !menuOpen;
+      controlsVisible = false;
+      drawPage();
+      return;
+    }
+    if (menuOpen) {
+      if (point.x >= screenWidth - 132 && point.y >= 49 && point.y < 181) {
+        page = (point.y - 49) / 44;
+        manualPageAt = millis();
+        manualPage = true;
       }
-    } else if (page == 3 && point.y >= 40) {
-      changeSetting((point.y - 40) / 38);
-    } else if (page == 0 && !trackTitle.isEmpty() && point.y >= 146 && point.x >= 165) {
-      if (point.x < 240)
-        spotify_display->previousTrack();
-      else
-        spotify_display->nextTrack();
-      requestDueTime = 0;
+      menuOpen = false;
+      drawPage();
+      return;
+    }
+    if (page == 2 && point.y >= 57) {
+      changeSetting((point.y - 57) / 45);
+    } else if (page == 0 && !trackTitle.isEmpty() && point.y >= 41) {
+      if (controlsVisible && point.x >= 197 && point.x <= 282 && point.y >= 151 && point.y <= 215) {
+        if (!weatherBusy) {
+          const bool changed = musicPlaying ? spotify_display->pause() : spotify_display->play();
+          if (changed)
+            updatePlaybackState(!musicPlaying);
+          requestDueTime = 0;
+        }
+      }
+      controlsVisible = true;
+      controlsSince = millis();
+      drawPlayerControl();
     }
   }
 
@@ -297,11 +316,16 @@ private:
   uint16_t peach = 0xFEB2;
 
   int page = 0;
-  WiFiUDP gameUdp;
-  DeskGame game{};
-  unsigned long gameSeen = 0;
   bool autoPage = true;
-  bool gameEnabled = false;
+  bool menuOpen = false;
+  bool playbackObserved = false;
+  bool controlsVisible = false;
+  unsigned long readyAt = 0;
+  unsigned long controlsSince = 0;
+  unsigned long titleSince = 0;
+  unsigned long titleFrameAt = 0;
+  int titleOffset = -1;
+  TFT_eSprite titleSprite{&tft};
   bool musicPlaying = false;
   bool manualPage = false;
   unsigned long manualPageAt = 0;
@@ -336,17 +360,21 @@ private:
   void drawPage()
   {
     tft.fillScreen(ink);
-    const char *headings[] = {"Now playing", "Weather", "Game monitor", "Settings"};
-    const uint16_t accents[] = {lilac, peach, 0x9F7C, lilac};
-    tft.setTextColor(accents[page], ink);
-    tft.drawString(headings[page], 12, 9, 4);
-    tft.drawFastHLine(12, 34, screenWidth - 24, panel);
-    drawDock();
+    const char *headings[] = {"Now playing", "Weather", "Settings"};
+    if (page != 0)
+      titleSprite.deleteSprite();
+    if (page != 1)
+      weatherCharacter.deleteSprite();
+    const String heading = page == 1 && weatherPlace[0] ? weatherPlace : headings[page];
+    fitText(heading, 12, 9, screenWidth - 76, 4, page == 1 ? peach : lilac);
+    if (page == 1 && weatherPostal[0])
+      fitText(weatherPostal, 12, 37, 200, 2, muted);
+    else
+      tft.drawFastHLine(12, 35, screenWidth - 24, panel);
+    drawMenuButton();
     if (page == 1) {
       drawWeather();
     } else if (page == 2) {
-      drawGame();
-    } else if (page == 3) {
       drawSettings();
     } else {
       drawArtPlaceholder();
@@ -354,65 +382,62 @@ private:
         drawImagefromFile(ALBUM_ART);
       drawTrack();
       drawProgress();
+      drawPlayerControl();
+    }
+    if (menuOpen)
+      drawSideMenu();
+  }
+
+  void drawMenuButton()
+  {
+    const int x = screenWidth - 49;
+    tft.fillRoundRect(x, 8, 37, 30, 9, panel);
+    if (menuOpen) {
+      tft.drawLine(x + 13, 18, x + 24, 28, paper);
+      tft.drawLine(x + 24, 18, x + 13, 28, paper);
+    } else {
+      for (int y = 17; y <= 27; y += 5)
+        tft.drawFastHLine(x + 11, y, 15, paper);
     }
   }
 
-  void drawDock()
+  void drawSideMenu()
   {
-    const char *labels[] = {"Music", "Weather", "Game", "Settings"};
-    const int count = gameEnabled ? 4 : 3;
-    const int y = screenHeight - 42;
-    tft.drawFastHLine(12, y - 2, screenWidth - 24, panel);
-    for (int slot = 0; slot < count; ++slot) {
-      int tab = !gameEnabled && slot == 2 ? 3 : slot;
-      int left = slot * screenWidth / count;
-      int right = (slot + 1) * screenWidth / count;
-      int x = (left + right) / 2;
-      const bool selected = tab == page;
-      const uint16_t color = selected ? paper : muted;
-      if (selected)
-        tft.fillRoundRect(left + 5, y + 2, right - left - 10, 37, 8, panel);
-      const int cy = y + 12;
-      switch (tab) {
-      case 0:
-        tft.drawLine(x + 1, cy - 6, x + 1, cy + 4, color);
-        tft.drawLine(x + 1, cy - 6, x + 6, cy - 4, color);
-        tft.fillCircle(x - 2, cy + 4, 3, color);
-        break;
-      case 1:
-        tft.drawCircle(x - 1, cy, 4, color);
-        tft.drawFastHLine(x - 9, cy, 3, color);
-        tft.drawFastHLine(x + 5, cy, 3, color);
-        tft.drawFastVLine(x - 1, cy - 8, 3, color);
-        tft.drawFastVLine(x - 1, cy + 6, 3, color);
-        break;
-      case 2:
-        tft.drawRoundRect(x - 9, cy - 5, 19, 11, 4, color);
-        tft.drawFastHLine(x - 6, cy, 5, color);
-        tft.drawFastVLine(x - 4, cy - 2, 5, color);
-        tft.drawPixel(x + 5, cy, color);
-        break;
-      default:
-        for (int line = -4; line <= 4; line += 4) {
-          tft.drawFastHLine(x - 8, cy + line, 17, color);
-          tft.fillCircle(x + (line == 0 ? 4 : -3), cy + line, 2, color);
+    const int x = screenWidth - 132;
+    tft.fillRoundRect(x, 46, 124, 140, 10, panel);
+    const char *names[] = {"Music", "Weather", "Settings"};
+    for (int tab = 0; tab < 3; ++tab) {
+      const int y = 49 + tab * 44;
+      const uint16_t color = tab == page ? peach : paper;
+      if (tab == 0) {
+        tft.drawLine(x + 21, y + 14, x + 21, y + 24, color);
+        tft.drawLine(x + 21, y + 14, x + 26, y + 16, color);
+        tft.fillCircle(x + 18, y + 24, 3, color);
+      } else if (tab == 1) {
+        tft.drawCircle(x + 20, y + 21, 5, color);
+        tft.drawFastHLine(x + 10, y + 21, 3, color);
+        tft.drawFastHLine(x + 27, y + 21, 3, color);
+      } else {
+        for (int line = 16; line <= 26; line += 5) {
+          tft.drawFastHLine(x + 12, y + line, 17, color);
+          tft.fillCircle(x + (line == 21 ? 25 : 17), y + line, 2, color);
         }
       }
-      tft.setTextColor(color);
-      tft.drawCentreString(labels[tab], x, y + 23, 1);
+      tft.setTextColor(color, panel);
+      tft.drawString(names[tab], x + 37, y + 12, 2);
     }
   }
 
   void updateAutoPage()
   {
-    if (!autoPage || page == 3)
+    if (!autoPage || page == 2 || menuOpen || controlsVisible ||
+        (!playbackObserved && millis() - readyAt < 8000))
       return;
     if (manualPage && millis() - manualPageAt < 25000)
       return;
     manualPage = false;
     double latitude, longitude;
-    const int destination = gameEnabled && game.name[0] ? 2 :
-      musicPlaying ? 0 : weatherCoordinates(latitude, longitude) ? 1 : 0;
+    const int destination = musicPlaying ? 0 : weatherCoordinates(latitude, longitude) ? 1 : 0;
     if (destination != page) {
       page = destination;
       drawPage();
@@ -434,11 +459,11 @@ private:
   void drawSettings()
   {
     const char *themes[] = {"Lavender", "Blueberry", "Matcha"};
-    const char *labels[] = {"Background", "Temperature", "Auto switch", "Game monitor"};
+    const char *labels[] = {"Background", "Temperature", "Auto switch"};
     const char *values[] = {themes[themeIndex], weatherUnits[0] == 'F' ? "Fahrenheit" : "Celsius",
-      autoPage ? "On" : "Off", gameEnabled ? "On" : "Off"};
-    for (int row = 0; row < 4; ++row) {
-      const int y = 41 + row * 38;
+      autoPage ? "On" : "Off"};
+    for (int row = 0; row < 3; ++row) {
+      const int y = 57 + row * 45;
       tft.fillRoundRect(11, y, screenWidth - 22, 32, 6, panel);
       tft.setTextColor(paper, panel);
       tft.drawString(labels[row], 21, y + 7, 2);
@@ -449,7 +474,7 @@ private:
 
   void changeSetting(int row)
   {
-    if (row < 0 || row > 3)
+    if (row < 0 || row > 2)
       return;
     Preferences prefs;
     if (!prefs.begin("dashboard", false))
@@ -464,15 +489,6 @@ private:
     } else if (row == 2) {
       autoPage = !autoPage;
       prefs.putBool("autoPage", autoPage);
-    } else {
-      gameEnabled = !gameEnabled;
-      prefs.putBool("game", gameEnabled);
-      if (gameEnabled)
-        gameUdp.begin(42128);
-      else {
-        gameUdp.stop();
-        game = {};
-      }
     }
     prefs.end();
     drawPage();
@@ -502,20 +518,94 @@ private:
         playbackStatus == 0 ? "Waiting for Spotify" : String("Status ") + playbackStatus,
         173, 84, 140, 2, muted);
     } else {
-      fitText(trackTitle, 173, 47, 140, 4, paper);
+      drawTitle(true);
       fitText(trackArtist, 173, 79, 140, 2, lilac);
       fitText(trackAlbum, 173, 101, 140, 2, muted);
     }
-    for (int index = 0; index < 2; ++index) {
-      const int x = 173 + index * 72;
-      tft.fillRoundRect(x, 151, 64, 39, 7, panel);
-      tft.setTextColor(trackTitle.isEmpty() ? muted : paper, panel);
-      tft.drawCentreString(index == 0 ? "Prev" : "Next", x + 32, 161, 2);
+    if (menuOpen)
+      drawSideMenu();
+  }
+
+  void drawTitle(bool force)
+  {
+    if (trackTitle.isEmpty() || menuOpen)
+      return;
+    const int width = screenWidth - 180;
+    const int titleWidth = tft.textWidth(trackTitle, 4);
+    const unsigned long elapsed = millis() - titleSince;
+    const int offset = titleWidth <= width || elapsed < 1500
+      ? 0 : ((elapsed - 1500) / 37) % (titleWidth + 28);
+    if (!force && offset == titleOffset)
+      return;
+    titleOffset = offset;
+    if (!titleSprite.created() && !titleSprite.createSprite(width, 27)) {
+      if (force)
+        fitText(trackTitle, 173, 47, width, 4, paper);
+      return;
+    }
+    titleSprite.fillSprite(ink);
+    titleSprite.setTextColor(paper, ink);
+    titleSprite.drawString(trackTitle, -offset, 0, 4);
+    if (titleWidth + 28 - offset < width)
+      titleSprite.drawString(trackTitle, titleWidth + 28 - offset, 0, 4);
+    titleSprite.pushSprite(173, 47);
+  }
+
+  void drawPlayerControl()
+  {
+    if (menuOpen)
+      return;
+    tft.fillRect(173, 152, 139, 68, ink);
+    if (!controlsVisible || trackTitle.isEmpty())
+      return;
+    tft.fillCircle(239, 181, 24, lilac);
+    if (musicPlaying) {
+      tft.fillRoundRect(231, 170, 5, 22, 2, ink);
+      tft.fillRoundRect(242, 170, 5, 22, 2, ink);
+    } else {
+      tft.fillTriangle(232, 169, 232, 193, 250, 181, ink);
+    }
+  }
+
+  void animate()
+  {
+    const unsigned long now = millis();
+    if (menuOpen)
+      return;
+    if (page == 0) {
+      if (controlsVisible && now - controlsSince >= 6000) {
+        controlsVisible = false;
+        drawPlayerControl();
+      }
+      if (now - titleFrameAt >= 38) {
+        titleFrameAt = now;
+        drawTitle(false);
+      }
+      if (musicPlaying && !controlsVisible && now - musicFrameAt >= 110)
+        drawMusicMotion(now);
+    } else if (page == 1 && weather.valid && now - weatherFrameAt >= 150) {
+      drawWeatherCharacter();
+    }
+  }
+
+  unsigned long musicFrameAt = 0;
+
+  void drawMusicMotion(unsigned long now)
+  {
+    musicFrameAt = now;
+    const int phase = (now / 110) % 12;
+    tft.fillRect(208, 166, 62, 45, ink);
+    for (int i = 0; i < 7; ++i) {
+      const int wave = (phase + i * 3) % 12;
+      const int height = 5 + 4 * min(wave, 12 - wave);
+      tft.fillRoundRect(210 + i * 8, 192 - height / 2, 4, height, 2, i % 2 ? peach : lilac);
     }
   }
 
   void drawProgress()
   {
+    if (menuOpen)
+      return;
     tft.fillRect(173, 134, 136, 9, ink);
     if (!durationMs)
       return;
@@ -536,11 +626,11 @@ private:
       if (result.valid)
         weather = result;
       weatherDue = millis() + (result.valid ? 900000UL : 60000UL);
-      if (page == 1)
+      if (page == 1 && !menuOpen)
         drawWeather();
     }
     double latitude, longitude;
-    if (page != 1 || weatherBusy || !weatherCoordinates(latitude, longitude) ||
+    if (page != 1 || menuOpen || weatherBusy || !weatherCoordinates(latitude, longitude) ||
         (weatherDue && (int32_t)(millis() - weatherDue) < 0))
       return;
     weatherBusy = xTaskCreate(fetchDeskWeather, "forecast", 12288, weatherQueue, 1, nullptr) == pdPASS;
@@ -549,48 +639,6 @@ private:
       weatherDue = millis() + 60000UL;
     }
     drawWeather();
-  }
-
-  void updateGame()
-  {
-    DeskGame sample;
-    if (readDeskGame(gameUdp, sample)) {
-      game = sample;
-      gameSeen = millis();
-      if (page == 2)
-        drawGame();
-    }
-    if (game.name[0] && millis() - gameSeen > 10000) {
-      game = {};
-      if (page == 2)
-        drawGame();
-    }
-  }
-
-  void drawGame()
-  {
-    tft.fillRect(0, 39, 320, 159, ink);
-    if (!game.name[0]) {
-      fitText("Waiting for a game", 12, 57, 296, 4, paper);
-      fitText("Enable the display in Game Monitor", 12, 91, 296, 2, muted);
-      return;
-    }
-    fitText(game.name, 12, 45, 296, 4, paper);
-    drawGameReading("CPU", game.cpu, "%", 12);
-    drawGameReading("GPU", game.gpu, "%", 114);
-    drawGameReading("GPU temp", game.temperature, " C", 216);
-  }
-
-  void drawGameReading(const char *label, int value, const char *unit, int x)
-  {
-    fitText(label, x, 91, 92, 2, muted);
-    fitText(value < 0 ? "--" : String(value) + unit, x, 114, 92, 4, paper);
-    tft.fillRoundRect(x, 151, 88, 5, 2, panel);
-    if (value > 0) {
-      const int filled = map(min(value, 100), 0, 100, 0, 88);
-      if (filled > 0)
-        tft.fillRoundRect(x, 151, filled, 5, min(2, filled / 2), 0x9F7C);
-    }
   }
 
   const char *weatherDescription() const
@@ -608,27 +656,27 @@ private:
 
   void drawWeather()
   {
-    tft.fillRect(0, 39, 320, 159, ink);
+    tft.fillRect(0, 55, screenWidth, screenHeight - 55, ink);
     double latitude, longitude;
     if (!weather.valid) {
       const bool configured = weatherCoordinates(latitude, longitude);
       fitText(!configured ? "Set your location" : weatherStale ? "Forecast unavailable" : "Getting forecast",
-        12, 56, 296, 4, paper);
+        12, 68, 296, 4, paper);
       fitText(!configured ? "Enter coordinates in Wi-Fi setup" :
-        weatherStale ? "Retrying in a minute" : "Open-Meteo", 12, 88, 296, 2, muted);
+        weatherStale ? "Retrying in a minute" : "Open-Meteo", 12, 100, 296, 2, muted);
       return;
     }
-    fitText(formatTemperature(weather.temperature), 12, 43, 150, 6, peach);
-    fitText(weatherDescription(), 149, 48, 82, 2, paper);
-    fitText("Feels " + formatTemperature(weather.feelsLike), 149, 74, 91, 2, muted);
-    tft.drawFastHLine(12, 116, screenWidth - 24, panel);
+    fitText(formatTemperature(weather.temperature), 12, 57, 150, 6, peach);
+    fitText(weatherDescription(), 148, 63, 87, 2, paper);
+    fitText("Feels " + formatTemperature(weather.feelsLike), 148, 88, 91, 2, muted);
+    tft.drawFastHLine(12, 131, screenWidth - 24, panel);
     const char *phase = weather.nextPeriod == 18 ? "Tonight" :
       weather.nextPeriod == 12 ? "This afternoon" : "Morning";
-    fitText(phase, 12, 124, 190, 2, paper);
-    fitText(weather.nextValid ? formatTemperature(weather.nextTemperature) : "--", 12, 146, 130, 4, peach);
-    fitText("Precip. peak", 165, 124, 135, 2, muted);
-    fitText(weather.nextChance < 0 ? "--" : String(weather.nextChance) + "%", 165, 146, 135, 4, lilac);
-    fitText(weatherStale ? "Last forecast" : "Open-Meteo", 12, 178, 156, 1, muted);
+    fitText(phase, 12, 144, 150, 2, paper);
+    fitText(weather.nextValid ? formatTemperature(weather.nextTemperature) : "--", 12, 167, 130, 4, peach);
+    fitText("Precip. peak", 165, 144, 135, 2, muted);
+    fitText(weather.nextChance < 0 ? "--" : String(weather.nextChance) + "%", 165, 167, 135, 4, lilac);
+    fitText(weatherStale ? "Last forecast" : "Open-Meteo", 12, 214, 156, 1, muted);
     drawWeatherCharacter();
   }
 
@@ -642,7 +690,7 @@ private:
   {
     weatherFrameAt = millis();
     ++weatherFrame;
-    if (!weatherCharacter.created() && !weatherCharacter.createSprite(70, 66))
+    if (menuOpen || (!weatherCharacter.created() && !weatherCharacter.createSprite(70, 66)))
       return;
     weatherCharacter.fillSprite(ink);
     const bool wet = weather.code >= 51;
@@ -660,6 +708,10 @@ private:
         else
           weatherCharacter.drawLine(x, y, x - 3, y + 5, lilac);
       }
+      if (!snow) {
+        const int ripple = 2 + weatherFrame % 4;
+        weatherCharacter.drawEllipse(34, 61, ripple + 3, 2, lilac);
+      }
     }
     if (sun) {
       const int ray = weatherFrame % 3;
@@ -671,7 +723,10 @@ private:
     } else if (moon) {
       weatherCharacter.fillCircle(35, 29, 17, face);
       weatherCharacter.fillCircle(44, 22, 13, ink);
-      weatherCharacter.drawPixel(56, 11 + (weatherFrame % 2), peach);
+      const int star = weatherFrame % 8;
+      weatherCharacter.drawFastHLine(54, 12, star < 4 ? 5 : 2, peach);
+      weatherCharacter.drawFastVLine(56, 10, star < 4 ? 5 : 2, peach);
+      weatherCharacter.drawPixel(13, 16 + star / 3, lilac);
     } else {
       weatherCharacter.fillCircle(23, 29, 10, face);
       weatherCharacter.fillCircle(36, 24, 14, face);
@@ -684,7 +739,7 @@ private:
     weatherCharacter.drawFastHLine(32, 34, 3, ink);
     weatherCharacter.fillCircle(24, 34, 2, 0xF4B6);
     weatherCharacter.fillCircle(42, 34, 2, 0xF4B6);
-    weatherCharacter.pushSprite(screenWidth - 77, 40);
+    weatherCharacter.pushSprite(screenWidth - 77, 55);
   }
 
   int displayImageUsingFile(char *albumArtUrl)

@@ -227,7 +227,8 @@ void loop()
 
 #endif
 
-  updateCurrentlyPlaying(forceUpdate);
+  if (spotifyDisplay->allowsPlaybackRequests())
+    updateCurrentlyPlaying(forceUpdate);
 
   updateProgressBar();
 }

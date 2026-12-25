@@ -42,12 +42,18 @@ void setupWiFiManager(bool forceConfig, char *refreshToken, void (*saveConfig)(c
   Preferences dashboard;
   dashboard.begin("dashboard", false);
   dashboard.getString("weather", weatherLocation, sizeof(weatherLocation));
+  dashboard.getString("place", weatherPlace, sizeof(weatherPlace));
+  dashboard.getString("postal", weatherPostal, sizeof(weatherPostal));
   const String savedUnits = dashboard.getString("units", "F");
   weatherUnits[0] = savedUnits == "C" ? 'C' : 'F';
   WiFiManagerParameter locationParam("weatherLocation", "Weather latitude, longitude", weatherLocation, sizeof(weatherLocation));
   WiFiManagerParameter unitParam("weatherUnits", "Temperature unit (F or C)", weatherUnits, 2);
+  WiFiManagerParameter placeParam("weatherPlace", "Weather city label", weatherPlace, sizeof(weatherPlace));
+  WiFiManagerParameter postalParam("weatherPostal", "Weather postal code", weatherPostal, sizeof(weatherPostal));
   wm.addParameter(&locationParam);
   wm.addParameter(&unitParam);
+  wm.addParameter(&placeParam);
+  wm.addParameter(&postalParam);
 #endif
 
   if (forceConfig) {
@@ -80,6 +86,8 @@ void setupWiFiManager(bool forceConfig, char *refreshToken, void (*saveConfig)(c
 #ifdef YELLOW_DISPLAY
     dashboard.putString("weather", locationParam.getValue());
     dashboard.putString("units", toupper(unitParam.getValue()[0]) == 'C' ? "C" : "F");
+    dashboard.putString("place", placeParam.getValue());
+    dashboard.putString("postal", postalParam.getValue());
     dashboard.end();
 #endif
 
