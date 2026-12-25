@@ -7,6 +7,7 @@ class SpotifyDisplay {
 
     virtual void showDefaultScreen() = 0;
     virtual void showPlaybackStatus(int status) {}
+    virtual void updatePlaybackState(bool playing) {}
 
     // Track related
     virtual void displayTrackProgress(long progress, long duration) = 0;

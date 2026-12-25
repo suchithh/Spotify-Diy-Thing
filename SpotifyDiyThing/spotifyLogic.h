@@ -68,6 +68,7 @@ void spotifyRefreshToken(const char *refreshToken)
 
 void handleCurrentlyPlaying(CurrentlyPlaying currentlyPlaying)
 {
+  sp_Display->updatePlaybackState(currentlyPlaying.trackUri != NULL && currentlyPlaying.isPlaying);
   if (currentlyPlaying.trackUri != NULL)
   {
     if (!isSameTrack(currentlyPlaying.trackUri))

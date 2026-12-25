@@ -5,10 +5,14 @@
 
 struct DeskWeather {
   bool valid;
-  int temperature;
+  float temperature;
+  float feelsLike;
+  float nextTemperature;
   int code;
-  int today;
-  int tonight;
+  int nextPeriod;
+  int nextChance;
+  bool nextValid;
+  bool daylight;
 };
 
 static char weatherLocation[48];
@@ -22,7 +26,9 @@ static bool weatherCoordinates(double &latitude, double &longitude)
 }
 
 // Provision an individual board via its USB serial port without a custom build.
-static bool updateWeatherLocation()
+enum class SerialSetting { None, Location, Game };
+
+static SerialSetting readSerialSetting(bool &enableGame)
 {
   static char line[64];
   static size_t length = 0;
@@ -44,6 +50,10 @@ static bool updateWeatherLocation()
       overflow = false;
       continue;
     }
+    if (strcmp(line, "GAME ON") == 0 || strcmp(line, "GAME OFF") == 0) {
+      enableGame = strcmp(line, "GAME ON") == 0;
+      return SerialSetting::Game;
+    }
     double latitude, longitude;
     char unit, extra;
     if (sscanf(line, "WEATHER %lf %lf %c %c", &latitude, &longitude, &unit, &extra) != 3 ||
@@ -54,23 +64,24 @@ static bool updateWeatherLocation()
     snprintf(coordinates, sizeof(coordinates), "%.4f,%.4f", latitude, longitude);
     Preferences dashboard;
     if (!dashboard.begin("dashboard", false))
-      return false;
+      return SerialSetting::None;
     bool saved = dashboard.putString("weather", coordinates) > 0;
     saved = dashboard.putString("units", String(unit)) > 0 && saved;
     dashboard.end();
     if (!saved)
-      return false;
+      return SerialSetting::None;
     strlcpy(weatherLocation, coordinates, sizeof(weatherLocation));
     weatherUnits[0] = unit;
     Serial.println("Weather location saved");
-    return true;
+    return SerialSetting::Location;
   }
-  return false;
+  return SerialSetting::None;
 }
 
 static void fetchDeskWeather(void *queue)
 {
-  DeskWeather result{false, 0, 0, -1, -1};
+  DeskWeather result{};
+  result.nextChance = -1;
   double latitude, longitude;
   if (weatherCoordinates(latitude, longitude)) {
     WiFiClientSecure weatherClient;
@@ -80,40 +91,59 @@ static void fetchDeskWeather(void *queue)
     char url[320];
     snprintf(url, sizeof(url),
       "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-      "&current=temperature_2m,weather_code&hourly=precipitation_probability"
-      "&timezone=auto&forecast_days=2&temperature_unit=%s",
-      latitude, longitude, weatherUnits[0] == 'C' ? "celsius" : "fahrenheit");
+      "&current=temperature_2m,apparent_temperature,weather_code,is_day"
+      "&hourly=temperature_2m,precipitation_probability&timezone=auto&forecast_days=2",
+      latitude, longitude);
     http.setConnectTimeout(4000);
     http.setTimeout(5000);
     http.useHTTP10(true);
     if (http.begin(weatherClient, url) && http.GET() == HTTP_CODE_OK) {
-      DynamicJsonDocument data(6144);
+      DynamicJsonDocument data(8192);
       if (!deserializeJson(data, http.getStream())) {
         const char *now = data["current"]["time"] | "";
         result.valid = strlen(now) >= 13 && data["current"]["temperature_2m"].is<float>() &&
                        data["current"]["weather_code"].is<int>();
         if (result.valid) {
-          result.temperature = lroundf(data["current"]["temperature_2m"].as<float>());
+          result.temperature = data["current"]["temperature_2m"].as<float>();
+          result.feelsLike = data["current"]["apparent_temperature"] | result.temperature;
           result.code = data["current"]["weather_code"].as<int>();
+          result.daylight = (data["current"]["is_day"] | 1) != 0;
+          const int nowHour = atoi(now + 11);
+          const int phaseStart = nowHour < 6 ? 6 : nowHour < 12 ? 12 : nowHour < 18 ? 18 : 6;
+          const int phaseEnd = phaseStart == 18 ? 24 : phaseStart + 6;
+          result.nextPeriod = phaseStart;
           const JsonArray times = data["hourly"]["time"].as<JsonArray>();
           const JsonArray chances = data["hourly"]["precipitation_probability"].as<JsonArray>();
-          for (size_t i = 0; i < times.size() && i < chances.size(); ++i) {
+          const JsonArray temperatures = data["hourly"]["temperature_2m"].as<JsonArray>();
+          float nextTotal = 0;
+          int count = 0;
+          for (size_t i = 0; i < times.size(); ++i) {
             const char *hour = times[i] | "";
-            if (strlen(hour) < 13 || strncmp(hour, now, 13) < 0 || !chances[i].is<int>())
+            if (strlen(hour) < 13 || strncmp(hour, now, 13) < 0)
               continue;
             const int localHour = atoi(hour + 11);
             const bool sameDay = strncmp(hour, now, 10) == 0;
-            const int chance = chances[i].as<int>();
-            if (sameDay && localHour < 18)
-              result.today = max(result.today, chance);
-            if ((sameDay && localHour >= 18) || (!sameDay && localHour < 6))
-              result.tonight = max(result.tonight, chance);
+            const bool inWindow = phaseStart == 18
+              ? ((sameDay && localHour >= 18) || (!sameDay && localHour < 6))
+              : (sameDay == (nowHour < 18) && localHour >= phaseStart && localHour < phaseEnd);
+            if (!inWindow)
+              continue;
+            if (chances[i].is<int>())
+              result.nextChance = max(result.nextChance, chances[i].as<int>());
+            if (temperatures[i].is<float>()) {
+              nextTotal += temperatures[i].as<float>();
+              ++count;
+            }
           }
+          result.nextValid = count > 0;
+          if (count)
+            result.nextTemperature = nextTotal / count;
         }
       }
     }
     http.end();
   }
+  Serial.println(result.valid ? "Weather forecast loaded" : "Weather forecast unavailable");
   xQueueOverwrite(static_cast<QueueHandle_t>(queue), &result);
   vTaskDelete(nullptr);
 }
