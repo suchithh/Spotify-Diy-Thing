@@ -2,7 +2,7 @@
 
 ## CYD dashboard
 
-The menu in the top-right opens Music, Weather, and Settings. Auto switch shows Music while a track is playing and Weather when idle. A manual page selection stays in place for 25 seconds. Tap the Music screen to reveal play/pause. Long track titles scroll. Settings lets you turn auto switch off, choose a background, and change temperature units.
+Weather is the home screen. A compact player appears when Spotify is playing and offers previous, play/pause, and next. Tap its cover or expand arrow for the full player with a larger cover and elapsed time. Tap Back to return to the forecast. Long track titles scroll in both sizes. The gear opens background and temperature settings from either screen.
 
 Set forecast coordinates, a city label, and a postal code in the Wi-Fi setup portal. Weather shows the current and feels-like temperatures, then the average temperature and peak hourly precipitation chance for the next local period. Morning runs from 06:00 to noon, afternoon from noon to 18:00, and night from 18:00 to 06:00. Forecast data is provided by [Open-Meteo](https://open-meteo.com/).
 
