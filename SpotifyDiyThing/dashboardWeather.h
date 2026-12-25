@@ -75,6 +75,7 @@ static void fetchDeskWeather(void *queue)
   if (weatherCoordinates(latitude, longitude)) {
     WiFiClientSecure weatherClient;
     weatherClient.setCACert(spotifyTlsRoots);
+    weatherClient.setHandshakeTimeout(6);
     HTTPClient http;
     char url[320];
     snprintf(url, sizeof(url),

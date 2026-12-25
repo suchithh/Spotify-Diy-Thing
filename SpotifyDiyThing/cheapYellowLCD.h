@@ -194,7 +194,7 @@ public:
     if (!_albumArtUrl[0] || page != 0)
       return 1;
     if (albumDisplayed)
-      return 1;
+      return drawImagefromFile(ALBUM_ART);
     if (millis() - lastArtAttempt < 3000 && lastArtAttempt != 0)
       return 0;
     lastArtAttempt = millis();

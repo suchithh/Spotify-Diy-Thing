@@ -197,8 +197,7 @@ void setup()
     Serial.println("Launching refresh token flow");
     if (launchRefreshTokenFlow(&spotify, clientId))
     {
-      Serial.print("Refresh Token: ");
-      Serial.println(refreshToken);
+      Serial.println("Spotify authorization saved");
       saveConfigFile(refreshToken, clientId, clientSecret);
     }
   }
