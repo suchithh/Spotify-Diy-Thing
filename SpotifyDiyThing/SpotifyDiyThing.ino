@@ -63,11 +63,12 @@ bool writeContextToNfc = true;
 
 #include <SpotifyArduino.h>
 
-// including a "spotify_server_cert" variable
-// header is included as part of the SpotifyArduino libary
-#include <SpotifyArduinoCert.h>
+#include "spotifyTlsRoots.h"
 
 #include <ArduinoJson.h>
+#ifdef YELLOW_DISPLAY
+#include "dashboardWeather.h"
+#endif
 
 WiFiClientSecure client;
 

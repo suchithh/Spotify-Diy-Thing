@@ -38,6 +38,17 @@ void setupWiFiManager(bool forceConfig, char *refreshToken, void (*saveConfig)(c
   wm.addParameter(&clientIdParam);
   wm.addParameter(&clientSecretParam);
   wm.addParameter(&clientRefreshToken);
+#ifdef YELLOW_DISPLAY
+  Preferences dashboard;
+  dashboard.begin("dashboard", false);
+  dashboard.getString("weather", weatherLocation, sizeof(weatherLocation));
+  const String savedUnits = dashboard.getString("units", "F");
+  weatherUnits[0] = savedUnits == "C" ? 'C' : 'F';
+  WiFiManagerParameter locationParam("weatherLocation", "Weather latitude, longitude", weatherLocation, sizeof(weatherLocation));
+  WiFiManagerParameter unitParam("weatherUnits", "Temperature unit (F or C)", weatherUnits, 2);
+  wm.addParameter(&locationParam);
+  wm.addParameter(&unitParam);
+#endif
 
   if (forceConfig) {
     // IF we forced config this time, lets stop the double reset so it doesn't get stuck in a loop
@@ -66,6 +77,11 @@ void setupWiFiManager(bool forceConfig, char *refreshToken, void (*saveConfig)(c
     strncpy(clientId, clientIdParam.getValue(), 40);
     strncpy(clientSecret, clientSecretParam.getValue(), 40);
     strncpy(refreshToken, clientRefreshToken.getValue(), 399);
+#ifdef YELLOW_DISPLAY
+    dashboard.putString("weather", locationParam.getValue());
+    dashboard.putString("units", toupper(unitParam.getValue()[0]) == 'C' ? "C" : "F");
+    dashboard.end();
+#endif
 
     saveConfig(refreshToken, clientId, clientSecret);
     drd->stop();

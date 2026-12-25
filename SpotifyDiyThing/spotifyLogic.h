@@ -14,6 +14,7 @@ char lastTrackContextUri[200];
 
 unsigned long delayBetweenRequests = 5000; // Time between requests (5 seconds)
 unsigned long requestDueTime;              // time when request due
+int lastPlaybackStatus = INT_MIN;
 
 unsigned long delayBetweenProgressUpdates = 500; // Time between requests (0.5 seconds)
 unsigned long progressDueTime;                   // time when request due
@@ -21,7 +22,7 @@ unsigned long progressDueTime;                   // time when request due
 void spotifySetup(SpotifyDisplay *theDisplay, const char *clientId, const char *clientSecret)
 {
   sp_Display = theDisplay;
-  client.setCACert(spotify_server_cert);
+  client.setCACert(spotifyTlsRoots);
   spotify.lateInit(clientId, clientSecret);
 
   lastTrackUri[0] = '\0';
@@ -125,6 +126,13 @@ void updateCurrentlyPlaying(boolean forceUpdate)
     Serial.println("getting currently playing song:");
     // Check if music is playing currently on the account.
     int status = spotify.getCurrentlyPlaying(handleCurrentlyPlaying, SPOTIFY_MARKET);
+    if (status != 200 && status != lastPlaybackStatus)
+    {
+      songStartMillis = 0;
+      lastTrackUri[0] = '\0';
+      sp_Display->showPlaybackStatus(status);
+    }
+    lastPlaybackStatus = status;
     if (status == 200)
     {
       Serial.println("Successfully got currently playing");
@@ -155,6 +163,6 @@ void updateCurrentlyPlaying(boolean forceUpdate)
       Serial.println(status);
     }
 
-    requestDueTime = millis() + delayBetweenRequests;
+    requestDueTime = millis() + (status == 429 ? 60000UL : delayBetweenRequests);
   }
 }

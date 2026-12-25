@@ -6,6 +6,7 @@ class SpotifyDisplay {
     virtual void displaySetup(SpotifyArduino *spotifyObj) = 0;
 
     virtual void showDefaultScreen() = 0;
+    virtual void showPlaybackStatus(int status) {}
 
     // Track related
     virtual void displayTrackProgress(long progress, long duration) = 0;

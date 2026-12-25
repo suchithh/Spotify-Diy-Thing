@@ -1,6 +1,7 @@
 #include "spotifyDisplay.h"
 
 #include "touchScreen.h"
+#include "dashboardGame.h"
 
 #include <TFT_eSPI.h>
 // A library for checking if the reset button has been pressed twice
@@ -31,10 +32,16 @@ const char *ALBUM_ART = "/album.jpg";
 int JPEGDraw(JPEGDRAW *pDraw)
 {
   // Stop further decoding as image is running off bottom of screen
-  if (pDraw->y >= tft.height())
+  if (pDraw->y >= 191)
     return 0;
-
-  tft.pushImage(pDraw->x, pDraw->y, pDraw->iWidth, pDraw->iHeight, pDraw->pPixels);
+  const int width = min(pDraw->iWidth, 160 - pDraw->x);
+  const int height = min(pDraw->iHeight, 191 - pDraw->y);
+  if (width == pDraw->iWidth && height > 0) {
+    tft.pushImage(pDraw->x, pDraw->y, width, height, pDraw->pPixels);
+  } else if (width > 0) {
+    for (int row = 0; row < height; ++row)
+      tft.pushImage(pDraw->x, pDraw->y + row, width, 1, pDraw->pPixels + row * pDraw->iWidth);
+  }
   return 1;
 }
 
@@ -89,117 +96,123 @@ public:
 
   void showDefaultScreen()
   {
-    tft.fillScreen(TFT_BLACK);
+    weatherQueue = xQueueCreate(1, sizeof(DeskWeather));
+    gameUdp.begin(42128);
+    drawPage();
+  }
 
-    drawTouchButtons(false, false);
+  void showPlaybackStatus(int status) override
+  {
+    trackTitle = "";
+    albumDisplayed = false;
+    progressMs = durationMs = 0;
+    playbackStatus = status;
+    if (page == 0)
+      drawPage();
   }
 
   void displayTrackProgress(long progress, long duration)
   {
-
-    //  Serial.print("Elapsed time of song (ms): ");
-    //  Serial.print(progress);
-    //  Serial.print(" of ");
-    //  Serial.println(duration);
-    //  Serial.println();
-
-    float percentage = ((float)progress / (float)duration) * 100;
-    int clampedPercentage = (int)percentage;
-    // Serial.println(clampedPercentage);
-    int barXWidth = map(clampedPercentage, 0, 100, 0, screenWidth - 40);
-    // Serial.println(barXWidth);
-
-    int progressStartY = 150 + 5;
-
-    // Draw outer Rectangle, in theory we only need to do this once!
-    tft.drawRect(19, progressStartY, screenWidth - 38, 20, TFT_WHITE);
-
-    // Draw the white portion of the filled bar
-    tft.fillRect(20, progressStartY + 1, barXWidth, 18, TFT_WHITE);
-
-    // Fill whats left black
-    tft.fillRect(20 + barXWidth, progressStartY + 1, (screenWidth - 20) - (20 + barXWidth), 18, TFT_BLACK);
+    if (duration <= 0)
+      return;
+    progressMs = constrain(progress, 0L, duration);
+    durationMs = duration;
+    if (page == 0)
+      drawProgress();
   }
 
-  void printCurrentlyPlayingToScreen(CurrentlyPlaying currentlyPlaying)
+  void printCurrentlyPlayingToScreen(CurrentlyPlaying current)
   {
-    // Clear the text
-    int textStartY = 150 + 30;
-    tft.fillRect(0, textStartY, screenWidth, screenHeight - textStartY, TFT_BLACK);
-
-    tft.drawCentreString(currentlyPlaying.trackName, screenCenterX, textStartY, 2);
-    tft.drawCentreString(currentlyPlaying.artists[0].artistName, screenCenterX, textStartY + 18, 2);
-    tft.drawCentreString(currentlyPlaying.albumName, screenCenterX, textStartY + 36, 2);
+    trackTitle = current.trackName ? current.trackName : "Unknown track";
+    trackArtist = current.artists[0].artistName ? current.artists[0].artistName : "";
+    trackAlbum = current.albumName ? current.albumName : "";
+    if (page == 0)
+      drawTrack();
   }
 
   void checkForInput()
   {
-    if (millis() > touchScreenCoolDownTime && handleTouched())
-    {
-      drawTouchButtons(previousTrackStatus, nextTrackStatus);
-      if (previousTrackStatus)
-      {
+    if (!weatherBusy && updateWeatherLocation()) {
+      weather = {};
+      weatherStale = false;
+      weatherDue = 0;
+    }
+    updateWeather();
+    updateGame();
+    if (!ts.touched()) {
+      touchHeld = false;
+      return;
+    }
+    if (touchHeld)
+      return;
+    touchHeld = true;
+    const CYD28_TS_Point point = ts.getPointScaled();
+    if (point.y >= 200) {
+      const int nextPage = constrain(point.x / 107, 0, 2);
+      if (nextPage != page) {
+        page = nextPage;
+        drawPage();
+      }
+    } else if (page == 0 && !trackTitle.isEmpty() && point.y >= 149 && point.x >= 174) {
+      if (point.x < 240)
         spotify_display->previousTrack();
-      }
-      else if (nextTrackStatus)
-      {
+      else
         spotify_display->nextTrack();
-      }
-      drawTouchButtons(false, false);
-      requestDueTime = 0;                                               // Some button has been pressed and acted on, it surely impacts the status so force a refresh
-      touchScreenCoolDownTime = millis() + touchScreenCoolDownInterval; // Cool the touch off
+      requestDueTime = 0;
     }
   }
 
   // Image Related
   void clearImage()
   {
-    int imagePosition = screenCenterX - (imageWidth / 2);
-    tft.fillRect(imagePosition, 0, imageWidth, imageHeight, TFT_BLACK);
+    if (page == 0)
+      drawArtPlaceholder();
   }
 
-  boolean processImageInfo(CurrentlyPlaying currentlyPlaying)
+  boolean processImageInfo(CurrentlyPlaying current)
   {
-    SpotifyImage currentlyPlayingMedImage = currentlyPlaying.albumImages[currentlyPlaying.numImages - 2];
-    if (!albumDisplayed || !isSameAlbum(currentlyPlayingMedImage.url))
-    {
-      // We have a differenent album than we currently have displayed
+    if (current.numImages == 0) {
+      _albumArtUrl[0] = '\0';
       albumDisplayed = false;
-      setImageHeight(currentlyPlayingMedImage.height / 2); // medium image is 300, we are going to scale it to half
-      setImageWidth(currentlyPlayingMedImage.width / 2);
-      setAlbumArtUrl(currentlyPlayingMedImage.url);
-      return true;
+      clearImage();
+      return false;
     }
-
-    return false;
+    const SpotifyImage image = current.albumImages[max(0, (int)current.numImages - 2)];
+    if (!image.url || !image.url[0])
+      return false;
+    if (!isSameAlbum(image.url)) {
+      lastArtAttempt = 0;
+      setAlbumArtUrl(image.url);
+      albumDisplayed = false;
+      clearImage();
+    }
+    return !albumDisplayed;
   }
 
   int displayImage()
   {
-    int imageStatus = displayImageUsingFile(_albumArtUrl);
-    Serial.print("imageStatus: ");
-    Serial.println(imageStatus);
-    if (imageStatus == 1)
-    {
-      albumDisplayed = true;
-      return imageStatus;
-    }
-
-    return imageStatus;
+    if (!_albumArtUrl[0] || page != 0)
+      return 1;
+    if (albumDisplayed)
+      return 1;
+    if (millis() - lastArtAttempt < 3000 && lastArtAttempt != 0)
+      return 0;
+    lastArtAttempt = millis();
+    const int result = displayImageUsingFile(_albumArtUrl);
+    albumDisplayed = result == 1;
+    return result;
   }
 
-  // NFC tag messages
   void markDisplayAsTagRead()
   {
-    int imagePosition = screenCenterX - (imageWidth / 2);
-    tft.drawRect(imagePosition, 0, imageWidth, imageHeight, TFT_BLUE);
-    tft.drawRect(imagePosition + 2, 2, imageWidth - 4, imageHeight - 4, TFT_RED);
+    if (page == 0)
+      tft.drawRect(11, 41, 150, 150, lilac);
   }
+
   void markDisplayAsTagWritten()
   {
-    int imagePosition = screenCenterX - (imageWidth / 2);
-    tft.drawRect(imagePosition, 0, imageWidth, imageHeight, TFT_RED);
-    tft.drawRect(imagePosition + 2, 2, imageWidth - 4, imageHeight - 4, TFT_GREEN);
+    if (page == 0)
+      tft.drawRect(11, 41, 150, 150, peach);
   }
 
   void drawWifiManagerMessage(WiFiManager *myWiFiManager)
@@ -240,8 +253,230 @@ public:
   }
 
 private:
-  unsigned long touchScreenCoolDownInterval = 200; // How long after a touch press do we accept another (0.2 seconds). There is also an APi request inbetween
-  unsigned long touchScreenCoolDownTime;           // time when cool down has expired
+  static constexpr uint16_t ink = 0x18E6;
+  static constexpr uint16_t panel = 0x294B;
+  static constexpr uint16_t paper = 0xFF9A;
+  static constexpr uint16_t muted = 0xBD78;
+  static constexpr uint16_t lilac = 0xCF3F;
+  static constexpr uint16_t peach = 0xFEB2;
+
+  int page = 0;
+  WiFiUDP gameUdp;
+  DeskGame game{};
+  unsigned long gameSeen = 0;
+  int pageBeforeGame = 0;
+  bool touchHeld = false;
+  int playbackStatus = 0;
+  long progressMs = 0;
+  long durationMs = 0;
+  unsigned long lastArtAttempt = 0;
+  String trackTitle, trackArtist, trackAlbum;
+  DeskWeather weather{};
+  QueueHandle_t weatherQueue = nullptr;
+  bool weatherBusy = false;
+  bool weatherStale = false;
+  unsigned long weatherDue = 0;
+
+  void fitText(const String &value, int x, int y, int width, int font, uint16_t color)
+  {
+    String fitted = value;
+    if (tft.textWidth(fitted, font) > width) {
+      while (fitted.length() && tft.textWidth(fitted + "...", font) > width)
+        fitted.remove(fitted.length() - 1);
+      fitted += "...";
+    }
+    tft.setTextColor(color, ink);
+    tft.drawString(fitted, x, y, font);
+  }
+
+  void drawPage()
+  {
+    tft.fillScreen(ink);
+    const char *tabs[] = {"Music", "Weather", "Game"};
+    const char *headings[] = {"Now playing", "Weather", "Game monitor"};
+    const uint16_t accents[] = {lilac, peach, 0x9F7C};
+    tft.setTextColor(accents[page], ink);
+    tft.drawString(headings[page], 12, 9, 4);
+    tft.drawFastHLine(12, 34, 296, panel);
+    for (int index = 0; index < 3; ++index) {
+      const int x = 9 + index * 102;
+      if (index == page)
+        tft.fillRoundRect(x, 201, 98, 31, 6, accents[page]);
+      tft.setTextColor(index == page ? ink : muted);
+      tft.drawCentreString(tabs[index], x + 49, 208, 2);
+    }
+    if (page == 1) {
+      drawWeather();
+    } else if (page == 2) {
+      drawGame();
+    } else {
+      drawArtPlaceholder();
+      if (albumDisplayed)
+        drawImagefromFile(ALBUM_ART);
+      drawTrack();
+      drawProgress();
+    }
+  }
+
+  void drawArtPlaceholder()
+  {
+    tft.fillRoundRect(11, 41, 150, 150, 7, panel);
+    tft.drawCircle(86, 116, 37, muted);
+    tft.drawCircle(86, 116, 29, muted);
+    tft.drawCircle(86, 116, 19, muted);
+    tft.fillCircle(86, 116, 4, lilac);
+  }
+
+  void drawTrack()
+  {
+    tft.fillRect(172, 42, 145, 92, ink);
+    if (trackTitle.isEmpty()) {
+      const char *message = "Connecting";
+      if (playbackStatus == 204) message = "Nothing playing";
+      else if (playbackStatus == 401) message = "Sign-in failed";
+      else if (playbackStatus == 403) message = "Access denied";
+      else if (playbackStatus == 429) message = "Rate limited";
+      else if (playbackStatus != 0) message = "Unavailable";
+      fitText(message, 173, 52, 140, 4, paper);
+      fitText(playbackStatus == 204 ? "Start Spotify playback" :
+        playbackStatus == 0 ? "Waiting for Spotify" : String("Status ") + playbackStatus,
+        173, 84, 140, 2, muted);
+    } else {
+      fitText(trackTitle, 173, 47, 140, 4, paper);
+      fitText(trackArtist, 173, 79, 140, 2, lilac);
+      fitText(trackAlbum, 173, 101, 140, 2, muted);
+    }
+    for (int index = 0; index < 2; ++index) {
+      const int x = 173 + index * 72;
+      tft.fillRoundRect(x, 151, 64, 39, 7, panel);
+      tft.setTextColor(trackTitle.isEmpty() ? muted : paper, panel);
+      tft.drawCentreString(index == 0 ? "Prev" : "Next", x + 32, 161, 2);
+    }
+  }
+
+  void drawProgress()
+  {
+    tft.fillRect(173, 134, 136, 9, ink);
+    if (!durationMs)
+      return;
+    tft.fillRoundRect(173, 135, 136, 6, 3, panel);
+    const int fill = (int)(136.0f * progressMs / durationMs);
+    if (fill > 0)
+      tft.fillRoundRect(173, 135, fill, 6, min(3, fill / 2), lilac);
+  }
+
+  void updateWeather()
+  {
+    if (!weatherQueue)
+      return;
+    DeskWeather result;
+    if (xQueueReceive(weatherQueue, &result, 0) == pdTRUE) {
+      weatherBusy = false;
+      weatherStale = !result.valid;
+      if (result.valid)
+        weather = result;
+      weatherDue = millis() + (result.valid ? 900000UL : 60000UL);
+      if (page == 1)
+        drawWeather();
+    }
+    double latitude, longitude;
+    if (page != 1 || weatherBusy || !weatherCoordinates(latitude, longitude) ||
+        (weatherDue && (int32_t)(millis() - weatherDue) < 0))
+      return;
+    weatherBusy = xTaskCreate(fetchDeskWeather, "forecast", 12288, weatherQueue, 1, nullptr) == pdPASS;
+    if (!weatherBusy) {
+      weatherStale = true;
+      weatherDue = millis() + 60000UL;
+    }
+    drawWeather();
+  }
+
+  void updateGame()
+  {
+    DeskGame sample;
+    if (readDeskGame(gameUdp, sample)) {
+      const bool newGame = sample.name[0] && strcmp(sample.name, game.name) != 0;
+      game = sample;
+      gameSeen = millis();
+      if (newGame && page != 2) {
+        pageBeforeGame = page;
+        page = 2;
+        drawPage();
+        return;
+      }
+      if (page == 2)
+        drawGame();
+    }
+    if (game.name[0] && millis() - gameSeen > 10000) {
+      game = {};
+      if (page == 2) {
+        page = pageBeforeGame;
+        drawPage();
+      }
+    }
+  }
+
+  void drawGame()
+  {
+    tft.fillRect(0, 39, 320, 159, ink);
+    if (!game.name[0]) {
+      fitText("Waiting for a game", 12, 57, 296, 4, paper);
+      fitText("Enable the display in Game Monitor", 12, 91, 296, 2, muted);
+      return;
+    }
+    fitText(game.name, 12, 45, 296, 4, paper);
+    drawGameReading("CPU", game.cpu, "%", 12);
+    drawGameReading("GPU", game.gpu, "%", 114);
+    drawGameReading("GPU temp", game.temperature, " C", 216);
+  }
+
+  void drawGameReading(const char *label, int value, const char *unit, int x)
+  {
+    fitText(label, x, 91, 92, 2, muted);
+    fitText(value < 0 ? "--" : String(value) + unit, x, 114, 92, 4, paper);
+    tft.fillRoundRect(x, 151, 88, 5, 2, panel);
+    if (value > 0) {
+      const int filled = map(min(value, 100), 0, 100, 0, 88);
+      if (filled > 0)
+        tft.fillRoundRect(x, 151, filled, 5, min(2, filled / 2), 0x9F7C);
+    }
+  }
+
+  const char *weatherDescription() const
+  {
+    if (weather.code == 0) return "Clear";
+    if (weather.code <= 3) return "Cloudy";
+    if (weather.code <= 48) return "Fog";
+    if (weather.code <= 57) return "Drizzle";
+    if (weather.code <= 67) return "Rain";
+    if (weather.code <= 77) return "Snow";
+    if (weather.code <= 82) return "Showers";
+    if (weather.code <= 86) return "Snow showers";
+    return "Thunderstorms";
+  }
+
+  void drawWeather()
+  {
+    tft.fillRect(0, 39, 320, 159, ink);
+    double latitude, longitude;
+    if (!weather.valid) {
+      const bool configured = weatherCoordinates(latitude, longitude);
+      fitText(!configured ? "Set your location" : weatherStale ? "Forecast unavailable" : "Getting forecast",
+        12, 56, 296, 4, paper);
+      fitText(!configured ? "Enter coordinates in Wi-Fi setup" :
+        weatherStale ? "Retrying in a minute" : "Open-Meteo", 12, 88, 296, 2, muted);
+      return;
+    }
+    fitText(String(weather.temperature) + " " + weatherUnits[0], 12, 42, 150, 6, peach);
+    fitText(weatherDescription(), 166, 55, 142, 4, paper);
+    fitText(weatherStale ? "Last forecast" : "Open-Meteo", 166, 88, 142, 2, muted);
+    tft.drawFastHLine(12, 116, 296, panel);
+    fitText("Peak precip. chance", 12, 122, 296, 2, muted);
+    fitText("Today", 12, 146, 140, 2, paper);
+    fitText("Tonight", 166, 146, 140, 2, paper);
+    fitText(weather.today < 0 ? "--" : String(weather.today) + "%", 12, 164, 145, 4, peach);
+    fitText(weather.tonight < 0 ? "--" : String(weather.tonight) + "%", 166, 164, 145, 4, peach);
+  }
 
   int displayImageUsingFile(char *albumArtUrl)
   {
@@ -264,12 +499,8 @@ private:
       return -1;
     }
 
-    // Spotify uses a different cert for the Image server, so we need to swap to that for the call
-    client.setCACert(spotify_image_server_cert);
     bool gotImage = spotify_display->getImage(albumArtUrl, &f);
 
-    // Swapping back to the main spotify cert
-    client.setCACert(spotify_server_cert);
 
     // Make sure to close the file!
     f.close();
@@ -286,56 +517,16 @@ private:
 
   int drawImagefromFile(const char *imageFileUri)
   {
-    unsigned long lTime = millis();
-    lTime = millis();
-    jpeg.open((const char *)imageFileUri, myOpen, myClose, myRead, mySeek, JPEGDraw);
+    if (!jpeg.open(imageFileUri, myOpen, myClose, myRead, mySeek, JPEGDraw))
+      return 0;
     jpeg.setPixelType(1);
-    int imagePosition = screenCenterX - (imageWidth / 2);
-    // decode will return 1 on sucess and 0 on a failure
-    int decodeStatus = jpeg.decode(imagePosition, 0, JPEG_SCALE_HALF);
-    // jpeg.decode(45, 0, 0);
+    const int size = max(jpeg.getWidth(), jpeg.getHeight());
+    const int divisor = size > 300 ? 4 : size > 150 ? 2 : 1;
+    const int flags = divisor == 4 ? JPEG_SCALE_QUARTER : divisor == 2 ? JPEG_SCALE_HALF : 0;
+    const int x = 11 + max(0, (149 - jpeg.getWidth() / divisor) / 2);
+    const int y = 41 + max(0, (150 - jpeg.getHeight() / divisor) / 2);
+    const int result = jpeg.decode(x, y, flags);
     jpeg.close();
-    Serial.print("Time taken to decode and display Image (ms): ");
-    Serial.println(millis() - lTime);
-
-    return decodeStatus;
-  }
-
-  void drawTouchButtons(bool backStatus, bool forwardStatus)
-  {
-
-    int buttonCenterY = 75;
-    int leftButtonCenterX = 40;
-    int rightButtonCenterX = screenWidth - leftButtonCenterX;
-
-    // Draw back Button
-    tft.fillCircle(leftButtonCenterX, buttonCenterY, 16, TFT_BLACK);
-    tft.drawCircle(leftButtonCenterX, buttonCenterY, 16, TFT_WHITE);
-    if (backStatus)
-    {
-      tft.fillCircle(leftButtonCenterX, buttonCenterY, 15, TFT_GREEN);
-    }
-    else
-    {
-      tft.drawCircle(leftButtonCenterX, buttonCenterY, 15, TFT_WHITE);
-    }
-
-    tft.fillTriangle(leftButtonCenterX - 4, buttonCenterY, leftButtonCenterX + 6, buttonCenterY - 10, leftButtonCenterX + 6, buttonCenterY + 10, TFT_WHITE);
-    tft.drawRect(leftButtonCenterX - 6, buttonCenterY - 10, 2, 20, TFT_WHITE);
-
-    // Draw forward Button
-    tft.fillCircle(rightButtonCenterX, buttonCenterY, 16, TFT_BLACK);
-    tft.drawCircle(rightButtonCenterX, buttonCenterY, 16, TFT_WHITE);
-    if (forwardStatus)
-    {
-      tft.fillCircle(rightButtonCenterX, buttonCenterY, 15, TFT_GREEN);
-    }
-    else
-    {
-      tft.drawCircle(rightButtonCenterX, buttonCenterY, 15, TFT_WHITE);
-    }
-
-    tft.fillTriangle(rightButtonCenterX + 4, buttonCenterY, rightButtonCenterX - 6, buttonCenterY - 10, rightButtonCenterX - 6, buttonCenterY + 10, TFT_WHITE);
-    tft.drawRect(rightButtonCenterX + 6, buttonCenterY - 10, 2, 20, TFT_WHITE);
+    return result;
   }
 };
