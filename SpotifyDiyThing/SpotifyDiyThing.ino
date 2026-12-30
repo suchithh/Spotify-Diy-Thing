@@ -40,6 +40,7 @@ bool writeContextToNfc = true;
 // Standard Libraries
 // ----------------------------
 #include <WiFi.h>
+#include <esp_wifi.h>
 #include <WiFiClientSecure.h>
 
 #include <FS.h>
@@ -92,6 +93,7 @@ WiFiClientSecure client;
 #include "serialPrint.h"
 
 #include "WifiManagerHandler.h"
+#include "usbProvisioning.h"
 
 // ----------------------------
 // Display Handling Code
@@ -167,7 +169,10 @@ void setup()
     forceConfig = true;
   }
 
-  setupWiFiManager(forceConfig, refreshToken, &saveConfigFile, &drawWifiManagerMessage);
+  if (!provisionOverUsb(refreshToken, forceConfig))
+    setupWiFiManager(forceConfig, refreshToken, &saveConfigFile, &drawWifiManagerMessage);
+  else
+    drd->stop();
 
   // If we are here we should be connected to the Wifi
   Serial.print("IP address: ");

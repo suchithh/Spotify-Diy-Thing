@@ -11,9 +11,8 @@ bool fetchConfigFile(char *refreshToken, char *clientId, char *clientSecret) {
     File configFile = SPIFFS.open(SPOTIFY_CONFIG_JSON, "r");
     if (configFile) {
       Serial.println("opened config file");
-      StaticJsonDocument<512> json;
+      StaticJsonDocument<768> json;
       DeserializationError error = deserializeJson(json, configFile);
-      serializeJsonPretty(json, Serial);
       if (!error) {
         Serial.println("\nparsed json");
 
@@ -45,7 +44,7 @@ bool fetchConfigFile(char *refreshToken, char *clientId, char *clientSecret) {
   }
 }
 
-void saveConfigFile(char *refreshToken, char *clientId, char *clientSecret) {
+bool storeSpotifyConfig(char *refreshToken, char *clientId, char *clientSecret) {
   Serial.println(F("Saving config"));
   StaticJsonDocument<512> json;
   json[REFRESH_TOKEN_LABEL] = refreshToken;
@@ -55,11 +54,17 @@ void saveConfigFile(char *refreshToken, char *clientId, char *clientSecret) {
   File configFile = SPIFFS.open(SPOTIFY_CONFIG_JSON, "w");
   if (!configFile) {
     Serial.println("failed to open config file for writing");
+    return false;
   }
 
-  serializeJsonPretty(json, Serial);
-  if (serializeJson(json, configFile) == 0) {
+  const bool saved = serializeJson(json, configFile) > 0;
+  if (!saved) {
     Serial.println(F("Failed to write to file"));
   }
   configFile.close();
+  return saved;
+}
+
+void saveConfigFile(char *refreshToken, char *clientId, char *clientSecret) {
+  storeSpotifyConfig(refreshToken, clientId, clientSecret);
 }
